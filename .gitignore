@@ -1,0 +1,17 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local secrets (never commit / deploy via source archive)
+gmail_oauth_client_secret.json
+client_secret*.json
+*oauth*client*secret*.json
+
+storage/raw/
+storage/agent_workspaces/
+storage/repo_indexes/
+
+ui/node_modules/
+ui/.next/

@@ -1,0 +1,59 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+}
+
+html,
+body {
+  min-height: 100%;
+}
+
+body {
+  background:
+    radial-gradient(1200px 800px at 10% -10%, rgba(47, 107, 255, 0.16), transparent 60%),
+    radial-gradient(900px 700px at 90% 0%, rgba(124, 255, 79, 0.14), transparent 55%),
+    radial-gradient(900px 700px at 50% 110%, rgba(0, 0, 0, 0.06), transparent 55%),
+    linear-gradient(180deg, #f8f8f4 0%, #f0efe7 100%);
+  background-repeat: no-repeat;
+  color: #191713;
+}
+
+/* Subtle grain without external assets. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.06;
+  mix-blend-mode: multiply;
+  background-image:
+    repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0.6) 1px, transparent 1px, transparent 2px),
+    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.35), rgba(0, 0, 0, 0.35) 1px, transparent 1px, transparent 3px);
+  transform: translateZ(0);
+}
+
+a {
+  text-decoration: none;
+}
+
+code,
+pre {
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+}
+
+
+/* Soft grid overlay for a platform feel. */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.14;
+  background-image:
+    linear-gradient(rgba(0, 0, 0, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0, 0, 0, 0.04) 1px, transparent 1px);
+  background-size: 52px 52px;
+}

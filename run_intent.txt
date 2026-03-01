@@ -1,0 +1,174 @@
+Here’s the exact “seed → analyze → view results” flow, with concrete request bodies.
+
+## 0) Preconditions
+1. Postgres is up:
+```bash
+cd /Users/rishi/Desktop/intent
+docker-compose up -d
+```
+
+2. API is running:
+```bash
+./scripts/dev_api.sh
+```
+
+3. Auth: in your `/Users/rishi/Desktop/intent/.env`, `API_KEY=` is empty, so you do **not** need `X-API-Key`. (If you set `API_KEY` later, include header `X-API-Key: <value>` on every request.)
+
+Open Swagger UI: `http://127.0.0.1:8000/docs`
+
+## 1) POST `/ingest/batch` (seed feedback)
+This endpoint inserts feedback rows into Postgres.
+
+### What to send
+Body schema is:
+- Top-level: `{"items": [ ... ]}`
+- Each item:
+  - `source` (e.g. `"slack"`, `"gdrive"`, `"demo"`)
+  - `source_id` (any string identifier)
+  - `text` (the feedback text)
+  - optional: `author`, `timestamp`, `metadata`
+
+### Good demo payload (paste into Swagger “Try it out”)
+```json
+{
+  "items": [
+    {
+      "source": "slack",
+      "source_id": "perf-1",
+      "text": "Dashboards take 30+ seconds to load for large customers.",
+      "author": "demo-user",
+      "timestamp": "2026-02-03T10:00:00Z",
+      "metadata": {"channel": "#support"}
+    },
+    {
+      "source": "slack",
+      "source_id": "perf-2",
+      "text": "The analytics page often times out when filtering by date range.",
+      "author": "demo-user",
+      "timestamp": "2026-02-03T12:00:00Z",
+      "metadata": {"channel": "#support"}
+    },
+    {
+      "source": "gdrive",
+      "source_id": "perf-3",
+      "text": "Performance is the #1 complaint in onboarding calls.",
+      "timestamp": "2026-02-04T09:00:00Z",
+      "metadata": {"doc": "Onboarding notes"}
+    },
+
+    {
+      "source": "slack",
+      "source_id": "export-1",
+      "text": "Need CSV export for reports; PDF export isn't enough.",
+      "author": "demo-user",
+      "timestamp": "2026-02-05T10:00:00Z",
+      "metadata": {"channel": "#requests"}
+    },
+    {
+      "source": "slack",
+      "source_id": "export-2",
+      "text": "Scheduled exports would save me hours every week.",
+      "author": "demo-user",
+      "timestamp": "2026-02-05T13:00:00Z",
+      "metadata": {"channel": "#requests"}
+    },
+    {
+      "source": "gdrive",
+      "source_id": "export-3",
+      "text": "Export formatting breaks in Excel for long text fields.",
+      "timestamp": "2026-02-06T09:00:00Z",
+      "metadata": {"doc": "Customer feedback"}
+    },
+
+    {
+      "source": "slack",
+      "source_id": "perm-1",
+      "text": "We need role-based access so contractors can't see everything.",
+      "author": "demo-user",
+      "timestamp": "2026-02-07T11:00:00Z",
+      "metadata": {"channel": "#enterprise"}
+    },
+    {
+      "source": "slack",
+      "source_id": "perm-2",
+      "text": "Audit log: who changed what and when.",
+      "author": "demo-user",
+      "timestamp": "2026-02-07T14:00:00Z",
+      "metadata": {"channel": "#enterprise"}
+    },
+    {
+      "source": "gdrive",
+      "source_id": "perm-3",
+      "text": "SSO + SCIM provisioning is required for enterprise buyers.",
+      "timestamp": "2026-02-08T09:00:00Z",
+      "metadata": {"doc": "Security requirements"}
+    }
+  ]
+}
+```
+
+### Expected response
+```json
+{ "ingested": 9 }
+```
+
+Note: running `/ingest/batch` again will insert more rows (this app doesn’t de-dupe by `source_id`).
+
+## 2) POST `/analyze` (run the pipeline)
+This creates an “analysis run” and generates clusters + feature proposals.
+
+### Key thing for demos
+Default `min_cluster_size` is 5; with small seed data you’ll get zero clusters.
+So set it to 2.
+
+### Request body
+```json
+{
+  "sources": ["slack", "gdrive"],
+  "since": null,
+  "params": { "min_cluster_size": 2 }
+}
+```
+
+### Expected response
+```json
+{ "run_id": "...." }
+```
+
+(Optional) Check status:
+- `GET /runs/{run_id}` should move from `running` to `completed`.
+
+## 3) GET `/features?run_id=...` (show output)
+Call:
+- `GET /features?run_id=<the_run_id_from_analyze>`
+
+### Expected response shape
+```json
+{
+  "features": [
+    {
+      "id": "...",
+      "title": "...",
+      "rationale": "...",
+      "tasks": ["..."],
+      "score": 8.7,
+      "evidence": [
+        {"feedback_id": "...", "source": "slack", "snippet": "..."}
+      ]
+    }
+  ]
+}
+```
+
+For class, the “wow moment” is:
+- the **ranked** list (by score)
+- the **evidence snippets** showing which feedback drove each proposal
+
+## Fastest path (no manual Swagger clicking)
+This does the same 3 calls automatically:
+```bash
+cd /Users/rishi/Desktop/intent
+python3 demo/run_demo.py
+```
+
+If you want, paste what you got back from `/features` and I’ll suggest how to narrate it as a 60–90s demo story.

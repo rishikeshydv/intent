@@ -1,0 +1,66 @@
+# INTENT: AI-Powered Product Decision Engine — Engineering-Grade Starter
+
+# 🧠 Core Architecture (Backend)
+backend/
+├── main.py                # Entry point FastAPI app with async API routes
+├── ingestion/
+│   ├── slack.py           # Slack API integration with channel filtering, pagination
+│   ├── intercom.py        # Intercom conversation fetcher with metadata parsing
+│   ├── gdrive.py          # Google Drive + Docs text extractor
+├── processing/
+│   ├── clustering.py      # Embedding + unsupervised clustering (KMeans or HDBSCAN)
+│   ├── summarization.py   # LLM wrapper for cluster summarization
+│   ├── reasoning.py       # Feature proposal generator with scoring + justification
+├── models/
+│   ├── feedback.py        # Pydantic model for feedback item
+│   ├── feature.py         # Pydantic model for output (feature idea + tasks + rationale)
+├── services/
+│   ├── vectorstore.py     # FAISS or in-memory vector store with cosine similarity
+│   └── llm.py             # Unified LLM interface (OpenAI, Anthropic, local)
+
+# 📦 Config & Storage
+config/
+├── settings.py            # Environment config: API keys, feature flags, rate limits
+storage/
+├── raw/                   # Persisted feedback in JSONL or Parquet
+├── processed/             # Clustered + tagged data snapshots
+
+# 🖥 Frontend (Next.js + Tailwind CSS)
+frontend/
+├── pages/
+│   └── index.tsx          # Dashboard: displays ranked features with rationale & tasks
+├── components/
+│   ├── FeatureCard.tsx    # Collapsible card for one feature proposal
+│   ├── FeedbackTrace.tsx  # Modal to show supporting feedback behind a decision
+├── lib/
+│   └── api.ts             # Axios-based typed API client for backend routes
+├── app/
+│   └── layout.tsx         # Shared layout wrapper with navigation + branding
+
+# 🧪 Examples
+examples/
+├── sample_feedback.json       # Multi-source feedback with Slack, Intercom, GDocs
+├── expected_output.json       # Intent output: [Feature { title, why, tasks[] }]
+
+# 🤖 Copilot Prompt Seeds
+- In `clustering.py`: 
+  "Cluster a list of user feedback strings using OpenAI embeddings and HDBSCAN"
+- In `reasoning.py`: 
+  "Generate product features from clustered pain points using GPT-4 with traceable rationale"
+- In `slack.py`: 
+  "Fetch last 200 messages from #feedback and return cleaned text blocks with timestamps"
+
+# 🧪 Local Dev
+1. `uvicorn main:app --reload` — Launch FastAPI backend
+2. `cd frontend && npm run dev` — Start Next.js dev server
+
+# ✅ Build Sequence
+- Ingest from Slack + GDrive (Intercom optional)
+- Embed + cluster + summarize
+- Output structured feature ideas with citations
+- Display interactively in dashboard with source trace
+
+# 🚀 Ready to evolve into:
+- Agent-compatible output (for Claude/Cursor)
+- Per-customer heatmap of requests
+- Long-term memory graph for evolving product themes

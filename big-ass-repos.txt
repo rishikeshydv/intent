@@ -1,0 +1,37 @@
+For big org repos it can work, but you’ll hit a few predictable “production-grade” issues:
+
+1. **Permissions and org policy**
+- Many orgs restrict OAuth apps, require admin approval, or enforce SSO. Your “Connect GitHub” flow may succeed for personal repos but fail to list/access org repos until the org approves the app.
+- Some repos require branch protection, signed commits, required checks, CODEOWNERS, etc. Your agent can still open PRs, but you must expect “push denied” or “checks required” and surface that cleanly in the UI.
+
+2. **Repo scale + context**
+- Cloning and indexing large monorepos is slow and expensive. You’ll want:
+  - shallow clone (`--depth 1`) for default branch + then fetch the base branch as needed
+  - repo indexing + retrieval packs (which you’re already planning) so the LLM doesn’t need “entire repo” context
+  - caching the indexed artifacts per repo+commit SHA so repeated runs are fast
+
+Repo indexing + retrieval packs
+
+Think of the codebase like a big library.
+“Indexing” is making a card catalog: for every file/function, store a short summary and tags (what it does, what it depends on, where it’s used).
+When you ask the agent to add a feature, it doesn’t read the whole library. It searches the catalog to find the few shelves that matter (relevant files), then builds a retrieval pack:
+the exact files/snippets + their summaries + key dependency notes
+just enough context for the LLM to make a correct change 
+
+Caching per repo + commit SHA
+
+Every state of a repo has a unique “version id” called a commit SHA (like a fingerprint).
+If you index repo X @ commit SHA Y once, you save that index.
+Next time you run the agent on the same repo and the same SHA, you reuse the saved index instead of re-reading/re-summarizing everything, which makes runs much faster.
+
+3. **Rate limits**
+- Listing repos, reading PRs/issues, fetching files, etc. will hit GitHub API rate limits quicker in org contexts. Prefer fewer API calls, pagination limits, and caching.
+
+4. **Safer automation**
+- For orgs, the best long-term approach is a **GitHub App** (installed per org/repo) instead of OAuth:
+  - finer-grained permissions
+  - better org compliance
+  - tokens are short-lived and scoped per installation
+  - cleaner “select repos” UX via installation selection
+
+MVP recommendation: keep OAuth for now, but add a “Works best with GitHub App for org repos” path on your roadmap and implement shallow clone + indexing/retrieval before you try large monorepos.
