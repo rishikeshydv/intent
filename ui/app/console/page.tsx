@@ -91,6 +91,28 @@ type AutopilotEvent = {
   data?: Record<string, unknown>;
 };
 
+type MigrationRunRow = {
+  id: string;
+  email: string;
+  source_platform?: string | null;
+  repo_input: string;
+  repo_full?: string | null;
+  status: string;
+  created_at: string;
+  updated_at: string;
+  output?: Record<string, unknown>;
+  error?: string | null;
+};
+
+type MigrationEvent = {
+  id: number;
+  created_at: string;
+  level: string;
+  step: string;
+  message: string;
+  data?: Record<string, unknown>;
+};
+
 type AuthUser = {
   id: string;
   email: string;
@@ -108,6 +130,7 @@ type AuthResponse = {
 
 const SESSION_TOKEN_KEY = "intent.session.token";
 const SESSION_EXPIRES_KEY = "intent.session.expires_at";
+const MIGRATION_BUILDERS = ["Lovable", "Bolt", "V0", "Replit", "Cursor"] as const;
 
 export default function HomePage() {
   const router = useRouter();
@@ -132,6 +155,12 @@ export default function HomePage() {
   const [autopilotMinNewInput, setAutopilotMinNewInput] = useState("1");
   const [autopilotEvents, setAutopilotEvents] = useState<AutopilotEvent[]>([]);
   const [securityMode, setSecurityMode] = useState("mode2");
+  const [migrationRepo, setMigrationRepo] = useState("");
+  const [migrationSource, setMigrationSource] = useState("auto");
+  const [migrationRuns, setMigrationRuns] = useState<MigrationRunRow[]>([]);
+  const [migrationLogRunId, setMigrationLogRunId] = useState("");
+  const [migrationEventsByRun, setMigrationEventsByRun] = useState<Record<string, MigrationEvent[]>>({});
+  const [migrationBuilderIndex, setMigrationBuilderIndex] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [needsEmail, setNeedsEmail] = useState(false);
@@ -195,6 +224,17 @@ export default function HomePage() {
     latestAutopilotEvent?.event_type === "check_skipped" && latestAutopilotSkipReason === "agent_run_already_running";
   const latestRunId = String(runs[0]?.id || "").trim();
   const openableRunId = latestAutopilotRunId || latestRunId;
+  const latestMigration = migrationRuns.length ? migrationRuns[0] : null;
+  const migrationLogEvents = migrationLogRunId ? (migrationEventsByRun[migrationLogRunId] || []) : [];
+  const migrationBuilder = MIGRATION_BUILDERS[migrationBuilderIndex] || MIGRATION_BUILDERS[0];
+  const availableMigrationRepos = (() => {
+    const selected = Object.entries(selectedRepos)
+      .filter(([, v]) => !!v)
+      .map(([k]) => k);
+    if (selected.length) return selected;
+    const repos = github?.repos || [];
+    return Array.isArray(repos) ? repos.filter((x): x is string => !!x) : [];
+  })();
 
   useEffect(() => {
     if (email) setNeedsEmail(false);
@@ -244,6 +284,25 @@ export default function HomePage() {
   }, [autopilot, autopilotDraftDirty]);
 
   useEffect(() => {
+    if (migrationRepo) return;
+    if (!availableMigrationRepos.length) return;
+    setMigrationRepo(String(availableMigrationRepos[0]));
+  }, [availableMigrationRepos, migrationRepo]);
+
+  useEffect(() => {
+    if (migrationLogRunId) return;
+    if (!latestMigration?.id) return;
+    setMigrationLogRunId(String(latestMigration.id));
+  }, [latestMigration?.id, migrationLogRunId]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setMigrationBuilderIndex((prev) => (prev + 1) % MIGRATION_BUILDERS.length);
+    }, 1900);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
     function onMsg(ev: MessageEvent) {
       if (!ev?.data || typeof ev.data !== "object") return;
       const type = (ev.data as any).type;
@@ -274,13 +333,31 @@ export default function HomePage() {
     refreshGithubRepos().catch(() => {});
     refreshSecurityProfile().catch(() => {});
     refreshDashboardOverview().catch(() => {});
+    refreshMigrationRuns().catch(() => {});
 
     const t = setInterval(() => {
       refreshDashboardOverview().catch(() => {});
       refreshStatuses().catch(() => {});
     }, 4000);
-    return () => clearInterval(t);
+
+    const migrationTimer = setInterval(() => {
+      refreshMigrationRuns().catch(() => {});
+    }, 12000);
+
+    return () => {
+      clearInterval(t);
+      clearInterval(migrationTimer);
+    };
   }, [email]);
+
+  useEffect(() => {
+    if (!email || !migrationLogRunId) return;
+    refreshMigrationEvents(migrationLogRunId).catch(() => {});
+    const timer = window.setInterval(() => {
+      refreshMigrationEvents(migrationLogRunId).catch(() => {});
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [email, migrationLogRunId]);
 
   useEffect(() => {
     if (!email) return;
@@ -348,6 +425,25 @@ export default function HomePage() {
     setSecurityMode(String(res.mode || "mode2"));
   }
 
+  async function refreshMigrationRuns(identityEmail = email) {
+    if (!identityEmail) return;
+    const res = await apiFetch<{ items: MigrationRunRow[] }>(
+      `/migration/runs?email=${encodeURIComponent(identityEmail)}`,
+    );
+    setMigrationRuns(Array.isArray(res.items) ? res.items : []);
+  }
+
+  async function refreshMigrationEvents(runId: string) {
+    if (!runId) return;
+    const res = await apiFetch<{ events: MigrationEvent[] }>(
+      `/migration/runs/${encodeURIComponent(runId)}/events?after_id=0&limit=200`,
+    );
+    setMigrationEventsByRun((prev) => ({
+      ...prev,
+      [runId]: Array.isArray(res.events) ? res.events : [],
+    }));
+  }
+
   async function refreshGithubRepos(identityEmail = email) {
     if (!identityEmail) return;
     // Only fetch list once connected; avoid noisy errors.
@@ -360,6 +456,34 @@ export default function HomePage() {
     } catch {
       // Non-fatal: repo list can fail if scope is missing; user can reconnect.
       setAllRepos([]);
+    }
+  }
+
+  async function startMigrationRun() {
+    setErr(null);
+    if (!ensureApprovedAccount()) return;
+    const identityEmail = ensureIdentityEmail();
+    if (!identityEmail) return;
+    const repo = String(migrationRepo || "").trim();
+    if (!repo) {
+      setErr("Select a connected GitHub repository to run migration.");
+      return;
+    }
+    setBusy("migration-run");
+    try {
+      await apiFetch<{ id: string; status: string }>("/migration/runs", {
+        method: "POST",
+        json: {
+          email: identityEmail,
+          repo,
+          source_platform: migrationSource === "auto" ? null : migrationSource,
+        },
+      });
+      await refreshMigrationRuns(identityEmail).catch(() => {});
+    } catch (e: any) {
+      setErr(String(e?.message || e || "Failed to start migration run."));
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -430,6 +554,8 @@ export default function HomePage() {
       setOutlook(null);
       setGithub(null);
       setRuns([]);
+      setMigrationRuns([]);
+      setMigrationRepo("");
       setBusy(null);
     }
   }
@@ -578,6 +704,38 @@ export default function HomePage() {
       await refreshStatuses(email);
     } catch (e: any) {
       setErr(String(e?.message || e || "Failed to disconnect Outlook."));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function disconnectGithub() {
+    setErr(null);
+    if (!email) {
+      setErr("No identity email found.");
+      return;
+    }
+    setBusy("github_disconnect");
+    try {
+      await apiFetch<any>("/connect/github/disconnect", {
+        method: "POST",
+        json: { email },
+      });
+      setGithub({
+        connected: false,
+        email,
+        repo: null,
+        repos: [],
+        login: null,
+      });
+      setSelectedRepos({});
+      setAllRepos([]);
+      setRepoQuery("");
+      setMigrationRepo("");
+      await refreshStatuses(email);
+      await refreshGithubRepos(email).catch(() => {});
+    } catch (e: any) {
+      setErr(String(e?.message || e || "Failed to disconnect GitHub."));
     } finally {
       setBusy(null);
     }
@@ -978,7 +1136,7 @@ export default function HomePage() {
                   <div className="mt-1 truncate text-sm font-medium text-ink-900">{authUser ? (email || "Signed in") : "Not signed in"}</div>
                 </div>
                 <div className="rounded-2xl border border-black/10 bg-white/90 px-3 py-2 shadow-[0_6px_18px_rgba(0,0,0,0.03)]">
-                  <div className="text-[11px] uppercase tracking-[0.14em] text-ink-500">Email Signal</div>
+                  <div className="text-[11px] uppercase tracking-[0.14em] text-ink-500">Customer Inbox</div>
                   <div className="mt-1 text-sm font-medium text-ink-900">{emailConnected ? "Connected" : "Not connected"}</div>
                 </div>
                 <div className="rounded-2xl border border-black/10 bg-white/90 px-3 py-2 shadow-[0_6px_18px_rgba(0,0,0,0.03)]">
@@ -1168,7 +1326,7 @@ export default function HomePage() {
                         Connect Email
                       </div>
                       <div className="mt-1 text-sm text-ink-600">
-                        OAuth once with Gmail or Outlook. Then the agent ingests feedback automatically.
+                        Connect your inbox in one click. Intent reads your customer emails automatically.
                       </div>
                     </div>
                     {gmail?.connected || outlook?.connected ? (
@@ -1213,6 +1371,322 @@ export default function HomePage() {
                   </div>
                 </div>
 
+<div className="grid gap-4 rounded-[28px] bg-gradient-to-b from-ink-50 to-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.04),0_12px_40px_rgba(0,0,0,0.06)] ring-1 ring-black/5 lg:p-6">
+
+  {(() => {
+    const SOURCE_LOGOS: Record<string, string> = {
+      auto: "/logo/lovable.png",
+      cursor: "/logo/cursor.png",
+      replit: "/logo/replit.png",
+      lovable: "/logo/lovable.png",
+      v0: "/logo/v0.svg",
+      bolt: "/logo/bolt.png",
+      other: "/logo/cursor.png",
+    };
+
+    const sourceLogo = SOURCE_LOGOS[migrationSource] || "/logos/cursor.svg";
+
+    return (
+      <>
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <div className="inline-flex items-center gap-2 rounded-full bg-white px-3 py-1 text-[11px] font-medium uppercase tracking-[0.16em] text-ink-500 ring-1 ring-black/5">
+              Step 1.5 — Import your codebase
+            </div>
+
+            <div className="mt-3 text-sm text-ink-600">
+              Built on Lovable, Bolt, v0, or Replit? Connect your repo and Intent learns your codebase.
+            </div>
+          </div>
+
+          <Badge
+            tone={
+              latestMigration?.status === "failed"
+                ? "warn"
+                : latestMigration?.status === "completed"
+                  ? "ok"
+                  : "neutral"
+            }
+          >
+            {latestMigration?.status || "not started"}
+          </Badge>
+        </div>
+
+        <div className="rounded-[24px] bg-white p-5 shadow-sm ring-1 ring-black/5 lg:p-6">
+          <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4 lg:gap-6">
+            <div className="group flex h-16 w-16 items-center justify-center rounded-2xl bg-[#111111] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] ring-1 ring-black/5 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md sm:h-20 sm:w-20">
+              <img
+                src={sourceLogo}
+                alt={migrationSource === "auto" ? "Source platform" : migrationSource}
+                className="h-8 w-8 object-contain opacity-95 transition duration-200 group-hover:opacity-100 sm:h-10 sm:w-10"
+              />
+            </div>
+
+            <div className="flex items-center justify-center text-ink-300">
+              <ArrowRight className="h-4 w-4 sm:h-5 sm:w-5" />
+            </div>
+
+            <div className="group flex h-16 w-16 items-center justify-center rounded-2xl bg-white ring-1 ring-black/10 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md sm:h-20 sm:w-20">
+              <img
+                src="/logo/github.svg"
+                alt="GitHub"
+                className="h-8 w-8 object-contain opacity-95 transition duration-200 group-hover:opacity-100 sm:h-10 sm:w-10"
+              />
+            </div>
+
+            <div className="flex items-center justify-center text-ink-300">
+              <ArrowRight className="h-4 w-4 sm:h-5 sm:w-5" />
+            </div>
+
+            <div className="group flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-cobalt-600 to-cobalt-700 ring-1 ring-cobalt-500/30 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md sm:h-20 sm:w-20">
+              <img
+                src="/logo/IntentSymbol.png"
+                alt="Intent"
+                className="h-8 w-8 object-contain opacity-100 sm:h-10 sm:w-10"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-[24px] bg-white p-4 shadow-sm ring-1 ring-black/5 lg:p-5">
+          <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_12rem]">
+            <div className="grid gap-1.5">
+              <Label>Connected GitHub Repository</Label>
+              <select
+                value={migrationRepo}
+                onChange={(e) => setMigrationRepo(e.target.value)}
+                disabled={!availableMigrationRepos.length}
+                className="h-11 rounded-2xl bg-ink-50 px-4 text-sm text-ink-800 ring-1 ring-black/5 transition focus:bg-white focus:outline-none focus:ring-2 focus:ring-cobalt-500 disabled:bg-ink-50 disabled:text-ink-400"
+              >
+                {!availableMigrationRepos.length ? (
+                  <option value="">Connect GitHub and save a repository first</option>
+                ) : null}
+                {availableMigrationRepos.map((repo) => (
+                  <option key={repo} value={repo}>
+                    {repo}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid gap-1.5">
+              <Label>Source Platform</Label>
+              <select
+                value={migrationSource}
+                onChange={(e) => setMigrationSource(e.target.value)}
+                className="h-11 rounded-2xl bg-ink-50 px-4 text-sm text-ink-800 ring-1 ring-black/5 transition focus:bg-white focus:outline-none focus:ring-2 focus:ring-cobalt-500"
+              >
+                <option value="auto">Auto-detect</option>
+                <option value="lovable">Lovable</option>
+                <option value="v0">V0</option>
+                <option value="bolt">Bolt</option>
+                <option value="replit">Replit</option>
+                <option value="cursor">Cursor</option>
+                <option value="other">Other</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <Button
+              onClick={startMigrationRun}
+              disabled={
+                !authUser ||
+                !isApprovedUser ||
+                busy === "migration-run" ||
+                !migrationRepo.trim() ||
+                !availableMigrationRepos.length
+              }
+              className="h-11 rounded-2xl px-5"
+            >
+              {busy === "migration-run" ? "Starting..." : "Run Migration Assessment"}
+            </Button>
+
+            <Button
+              variant="ghost"
+              onClick={() => refreshMigrationRuns().catch(() => {})}
+              disabled={!authUser || busy === "migration-run"}
+              className="h-11 rounded-2xl px-4"
+            >
+              Refresh
+            </Button>
+          </div>
+
+          <div className="mt-4 grid gap-3">
+            {!availableMigrationRepos.length ? (
+              <div className="rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-900 ring-1 ring-amber-500/15">
+                Connect GitHub and save at least one repository first.
+              </div>
+            ) : null}
+
+            {migrationRuns.length ? (
+              <div className="max-h-72 overflow-auto rounded-[20px] bg-ink-50 p-2 ring-1 ring-black/5">
+                <div className="grid gap-2">
+                  {migrationRuns.slice(0, 8).map((row) => {
+                    const plan = (row.output || {}).plan as any;
+                    const readiness = (row.output || {}).readiness as any;
+                    const readinessScoring = readiness?.scoring as any;
+                    const summary = String(plan?.summary || "").trim();
+                    const fit = plan?.fit_score_0_1;
+                    const readinessScore = readinessScoring?.overall_score_100;
+                    const readinessConfidence = readinessScoring?.overall_confidence_0_1;
+                    const weakestDimensions = Array.isArray(readinessScoring?.dimension_scores)
+                      ? [...readinessScoring.dimension_scores]
+                          .sort((a: any, b: any) => Number(a?.score || 0) - Number(b?.score || 0))
+                          .slice(0, 3)
+                      : [];
+
+                    return (
+                      <div
+                        key={row.id}
+                        className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-black/5"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="truncate text-sm font-semibold text-ink-900">
+                              {row.repo_full || row.repo_input}
+                            </div>
+                            <div className="mt-1 text-xs text-ink-500">
+                              {new Date(row.created_at).toLocaleString()} ·{" "}
+                              {row.source_platform || "auto"}
+                            </div>
+                          </div>
+
+                          <Badge
+                            tone={
+                              row.status === "completed"
+                                ? "ok"
+                                : row.status === "failed"
+                                  ? "warn"
+                                  : "neutral"
+                            }
+                          >
+                            {row.status}
+                          </Badge>
+                        </div>
+
+                        <div className="mt-3 flex flex-wrap items-center gap-2">
+                          <Button
+                            variant={migrationLogRunId === row.id ? "solid" : "ghost"}
+                            onClick={() => {
+                              setMigrationLogRunId(String(row.id));
+                              refreshMigrationEvents(String(row.id)).catch(() => {});
+                            }}
+                            className="h-9 rounded-2xl px-3 text-xs"
+                          >
+                            {migrationLogRunId === row.id ? "Showing logs" : "View logs"}
+                          </Button>
+                        </div>
+
+                        {summary ? (
+                          <div className="mt-3 text-sm leading-6 text-ink-700">
+                            {summary}
+                          </div>
+                        ) : null}
+
+                        {fit !== undefined && fit !== null ? (
+                          <div className="mt-3 inline-flex items-center gap-2 rounded-full bg-ink-50 px-3 py-1 text-xs text-ink-600 ring-1 ring-black/5">
+                            Fit score <Mono>{String(fit)}</Mono>
+                          </div>
+                        ) : null}
+
+                        {readinessScore !== undefined && readinessScore !== null ? (
+                          <div className="mt-3 grid gap-3 rounded-2xl bg-ink-50 p-3 ring-1 ring-black/5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <div className="text-xs font-medium uppercase tracking-[0.14em] text-ink-500">
+                                Production Readiness
+                              </div>
+                              <div className="inline-flex items-center gap-2 rounded-full bg-white px-3 py-1 text-xs text-ink-700 ring-1 ring-black/5">
+                                Score <Mono>{String(readinessScore)}/100</Mono>
+                              </div>
+                              {readinessConfidence !== undefined && readinessConfidence !== null ? (
+                                <div className="inline-flex items-center gap-2 rounded-full bg-white px-3 py-1 text-xs text-ink-700 ring-1 ring-black/5">
+                                  Confidence <Mono>{String(readinessConfidence)}</Mono>
+                                </div>
+                              ) : null}
+                            </div>
+                            {weakestDimensions.length ? (
+                              <div className="flex flex-wrap gap-2">
+                                {weakestDimensions.map((item: any) => (
+                                  <div
+                                    key={String(item?.dimension || item?.label || Math.random())}
+                                    className="rounded-full bg-white px-3 py-1 text-xs text-ink-700 ring-1 ring-black/5"
+                                  >
+                                    {String(item?.label || item?.dimension || "Unknown")} ·{" "}
+                                    <Mono>{String(item?.score ?? "-")}</Mono>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : null}
+                            {String(readinessScoring?.summary || "").trim() ? (
+                              <div className="text-xs leading-6 text-ink-600">
+                                {String(readinessScoring.summary)}
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : null}
+
+                        {row.error ? (
+                          <div className="mt-3 rounded-xl bg-red-50 px-3 py-2 text-xs text-red-800 ring-1 ring-red-500/15">
+                            {String(row.error)}
+                          </div>
+                        ) : null}
+
+                        {migrationLogRunId === row.id ? (
+                          <div className="mt-3 rounded-2xl bg-ink-50 p-3 ring-1 ring-black/5">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="text-xs font-medium uppercase tracking-[0.14em] text-ink-500">
+                                Migration Logs
+                              </div>
+                              <div className="text-xs text-ink-500">
+                                {migrationLogEvents.length ? `${migrationLogEvents.length} event(s)` : "No events yet"}
+                              </div>
+                            </div>
+                            <div className="mt-3 max-h-56 overflow-auto rounded-xl bg-white ring-1 ring-black/5">
+                              {migrationLogEvents.length ? (
+                                <div className="divide-y divide-black/5">
+                                  {migrationLogEvents.map((event) => (
+                                    <div key={event.id} className="px-3 py-2">
+                                      <div className="flex flex-wrap items-center gap-2 text-[11px] uppercase tracking-[0.12em] text-ink-500">
+                                        <span>{new Date(event.created_at).toLocaleTimeString()}</span>
+                                        <span>{event.level}</span>
+                                        <span>{event.step}</span>
+                                      </div>
+                                      <div className="mt-1 text-sm text-ink-800">{event.message}</div>
+                                      {event.data && Object.keys(event.data).length ? (
+                                        <div className="mt-1 text-xs text-ink-500">
+                                          {Object.entries(event.data)
+                                            .slice(0, 4)
+                                            .map(([k, v]) => `${k}: ${String(v)}`)
+                                            .join(" · ")}
+                                        </div>
+                                      ) : null}
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                <div className="px-3 py-3 text-sm text-ink-500">No migration events yet.</div>
+                              )}
+                            </div>
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-2xl bg-ink-50 px-4 py-3 text-sm text-ink-600 ring-1 ring-black/5">
+                No migration runs yet.
+              </div>
+            )}
+          </div>
+        </div>
+      </>
+    );
+  })()}
+</div>
+
                 <div className="grid gap-3 rounded-2xl bg-ink-50 p-4 ring-1 ring-black/10">
                   <div className="flex items-start justify-between gap-3">
                     <div>
@@ -1224,7 +1698,7 @@ export default function HomePage() {
                         Connect GitHub
                       </div>
                       <div className="mt-1 text-sm text-ink-600">
-                        OAuth once. Then pick repositories the agent can open PRs against.
+                        Connect GitHub and select the repositories Intent can open pull requests against.
                       </div>
                     </div>
                     <Badge tone={github?.connected ? "ok" : "neutral"}>
@@ -1233,13 +1707,20 @@ export default function HomePage() {
                   </div>
 
                   <div className="grid gap-3">
-                    <Button onClick={connectGithub} disabled={!authUser || !isApprovedUser || busy === "github" || !!github?.connected}>
-                      {busy === "github"
-                        ? "Connecting..."
-                        : github?.connected
-                          ? "GitHub Connected"
-                          : "Connect GitHub"}
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button onClick={connectGithub} disabled={!authUser || !isApprovedUser || busy === "github" || !!github?.connected}>
+                        {busy === "github"
+                          ? "Connecting..."
+                          : github?.connected
+                            ? "GitHub Connected"
+                            : "Connect GitHub"}
+                      </Button>
+                      {github?.connected ? (
+                        <Button onClick={disconnectGithub} disabled={busy === "github_disconnect"} variant="ghost">
+                          {busy === "github_disconnect" ? "Disconnecting..." : "Disconnect GitHub"}
+                        </Button>
+                      ) : null}
+                    </div>
 
                     {github?.connected ? (
                       <div className="grid gap-3 rounded-2xl bg-white/80 p-4 ring-1 ring-black/10">
@@ -1568,6 +2049,18 @@ export default function HomePage() {
                     <div className="mt-1 text-sm font-medium text-ink-900">
                       {github?.connected ? `${Object.values(selectedRepos).filter(Boolean).length || (github?.repos?.length || 0)} repo(s)` : "Not connected"}
                     </div>
+                    {github?.connected ? (
+                      <div className="mt-2">
+                        <Button
+                          onClick={disconnectGithub}
+                          disabled={busy === "github_disconnect"}
+                          variant="ghost"
+                          className="h-8 rounded-xl px-2.5 text-xs"
+                        >
+                          {busy === "github_disconnect" ? "Disconnecting..." : "Disconnect GitHub"}
+                        </Button>
+                      </div>
+                    ) : null}
                   </div>
                   <div className="rounded-2xl bg-ink-50 px-3 py-2 ring-1 ring-black/10">
                     <div className="text-xs uppercase tracking-[0.14em] text-ink-500">Autopilot</div>

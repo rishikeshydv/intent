@@ -17,8 +17,8 @@ const mono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Intent: Cursor for PMs",
-  description: "Cursor for Product Managers. Figure out what to build, with the why included.",
+  title: "Intent — From your inbox to a merged PR",
+  description: "You validated on Lovable or v0. Now you have paying users and a dev who never talks to them. Intent reads your inbox and ships the PR.",
     icons: {
     icon: "/logo/favicon.ico",
   },
