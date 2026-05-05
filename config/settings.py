@@ -40,6 +40,11 @@ VERIFICATION_AUTO_INSTALL_PY_DEPS = (os.getenv("VERIFICATION_AUTO_INSTALL_PY_DEP
 # Run pytest during auto-verification (can require infra like Postgres/Redis).
 # Default OFF to avoid false blockers in isolated agent workspaces.
 VERIFICATION_RUN_PYTEST = (os.getenv("VERIFICATION_RUN_PYTEST", "0").strip() == "1")
+VERIFICATION_AGENT_ENABLED = (os.getenv("VERIFICATION_AGENT_ENABLED", "1").strip() != "0")
+VERIFICATION_AGENT_STRICT_MODE = (os.getenv("VERIFICATION_AGENT_STRICT_MODE", "1").strip() != "0")
+VERIFICATION_AGENT_FAIL_CONFIDENCE = float(os.getenv("VERIFICATION_AGENT_FAIL_CONFIDENCE", "0.75"))
+VERIFICATION_AGENT_MAX_DIFF_CHARS = int(os.getenv("VERIFICATION_AGENT_MAX_DIFF_CHARS", "16000"))
+VERIFICATION_MAX_NODE_PROJECTS = int(os.getenv("VERIFICATION_MAX_NODE_PROJECTS", "4"))
 
 # LLM-as-judge scoring/ranking (recommended for robust prioritization)
 JUDGE_ENABLED = (os.getenv("JUDGE_ENABLED", "1").strip() != "0")
@@ -62,6 +67,7 @@ GEMINI_CODE_MODEL = os.getenv("GEMINI_CODE_MODEL", "gemini-2.5-pro")
 GEMINI_EMBED_MODEL = os.getenv("GEMINI_EMBED_MODEL", "gemini-embedding-001")
 GEMINI_TIMEOUT_SECONDS = float(os.getenv("GEMINI_TIMEOUT_SECONDS", "180"))
 GEMINI_FILTER_MODEL = os.getenv("GEMINI_FILTER_MODEL", "")
+GEMINI_VERIFICATION_MODEL = os.getenv("GEMINI_VERIFICATION_MODEL", "")
 
 # OpenRouter (chat/code/judge)
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
@@ -70,10 +76,11 @@ OPENROUTER_TIMEOUT_SECONDS = float(os.getenv("OPENROUTER_TIMEOUT_SECONDS", "180"
 OPENROUTER_SITE_URL = os.getenv("OPENROUTER_SITE_URL", "")
 OPENROUTER_SITE_NAME = os.getenv("OPENROUTER_SITE_NAME", "")
 OPENROUTER_CHAT_MODEL = os.getenv("OPENROUTER_CHAT_MODEL", "openai/gpt-4.1")
-OPENROUTER_CODE_MODEL = os.getenv("OPENROUTER_CODE_MODEL", "openai/gpt-4.1")
+OPENROUTER_CODE_MODEL = os.getenv("OPENROUTER_CODE_MODEL", "openai/gpt-5.2-codex")
 OPENROUTER_JUDGE_MODEL = os.getenv("OPENROUTER_JUDGE_MODEL", "openai/gpt-4.1")
 OPENROUTER_EMBED_MODEL = os.getenv("OPENROUTER_EMBED_MODEL", "openai/text-embedding-3-small")
 OPENROUTER_FILTER_MODEL = os.getenv("OPENROUTER_FILTER_MODEL", "")
+OPENROUTER_VERIFICATION_MODEL = os.getenv("OPENROUTER_VERIFICATION_MODEL", "openai/gpt-4.1")
 
 AZURE_OPENAI_API_KEY = os.getenv("AZURE_OPENAI_API_KEY")
 AZURE_OPENAI_ENDPOINT = os.getenv("AZURE_OPENAI_ENDPOINT")
@@ -84,6 +91,7 @@ AZURE_OPENAI_JUDGE_DEPLOYMENT = os.getenv("AZURE_OPENAI_JUDGE_DEPLOYMENT", "")
 AZURE_OPENAI_EMBEDDING_DEPLOYMENT = os.getenv("AZURE_OPENAI_EMBEDDING_DEPLOYMENT")
 AZURE_OPENAI_API_VERSION = os.getenv("AZURE_OPENAI_API_VERSION", "2024-10-21")
 AZURE_OPENAI_FILTER_DEPLOYMENT = os.getenv("AZURE_OPENAI_FILTER_DEPLOYMENT", "")
+AZURE_OPENAI_VERIFICATION_DEPLOYMENT = os.getenv("AZURE_OPENAI_VERIFICATION_DEPLOYMENT", "")
 
 SLACK_BOT_TOKEN = os.getenv("SLACK_BOT_TOKEN")
 SLACK_CHANNEL_IDS = os.getenv("SLACK_CHANNEL_IDS", "")
@@ -131,6 +139,17 @@ OUTLOOK_FEEDBACK_QUERY = os.getenv(
 OUTLOOK_LLM_FILTER = (os.getenv("OUTLOOK_LLM_FILTER", "1").strip() != "0")
 OUTLOOK_MAX_LOOKBACK_DAYS = int(os.getenv("OUTLOOK_MAX_LOOKBACK_DAYS", "3"))
 
+# Twilio SMS notifications
+SMS_NOTIFY_ENABLED = (os.getenv("SMS_NOTIFY_ENABLED", "1").strip() != "0")
+TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID", "")
+TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN", "")
+TWILIO_FROM_NUMBER = os.getenv("TWILIO_FROM_NUMBER", "")
+# Comma-separated list of recipient phone numbers (E.164 format, e.g. +12025551234)
+TWILIO_TO_NUMBERS = os.getenv("TWILIO_TO_NUMBERS", "")
+# ntfy.sh push notifications (instant, no verification needed)
+NTFY_TOPIC = os.getenv("NTFY_TOPIC", "")
+NTFY_URL = os.getenv("NTFY_URL", "https://ntfy.sh")
+
 API_KEY = os.getenv("API_KEY", "")
 
 EMBEDDING_DIM = int(os.getenv("EMBEDDING_DIM", "1536"))
@@ -171,9 +190,13 @@ REPO_PROJECT_RULE_FILES = os.getenv(
     ".intent/rules.md,.intent/rules.txt,intent.rules.md,.cursorrules,documentation.md,docs/intent.md",
 )
 REPO_PROJECT_RULES_MAX_CHARS = int(os.getenv("REPO_PROJECT_RULES_MAX_CHARS", "8000"))
+REPO_CONTEXT_MAX_EXTERNAL_DOCS = int(os.getenv("REPO_CONTEXT_MAX_EXTERNAL_DOCS", "3"))
+REPO_CONTEXT_EXTERNAL_DOC_MAX_CHARS = int(os.getenv("REPO_CONTEXT_EXTERNAL_DOC_MAX_CHARS", "5000"))
+REPO_CONTEXT_GRAPH_NEIGHBOR_BOOST = float(os.getenv("REPO_CONTEXT_GRAPH_NEIGHBOR_BOOST", "8.0"))
 
 # Separate model for code generation (optional).
 OLLAMA_CODE_MODEL = os.getenv("OLLAMA_CODE_MODEL", OLLAMA_CHAT_MODEL)
+OLLAMA_VERIFICATION_MODEL = os.getenv("OLLAMA_VERIFICATION_MODEL", OLLAMA_CHAT_MODEL)
 
 # Security mode defaults.
 # mode0: decision-only (no code access)
@@ -188,3 +211,16 @@ AUTOPILOT_MAX_DUE_PER_TICK = int(os.getenv("AUTOPILOT_MAX_DUE_PER_TICK", "10"))
 
 # Agent run stale recovery (prevents autopilot from being blocked forever by zombie "running" rows)
 AGENT_RUN_STALE_MINUTES = int(os.getenv("AGENT_RUN_STALE_MINUTES", "120"))
+
+# Migration onboarding from vibe-coding platforms.
+MIGRATION_WORKSPACE_DIR = os.getenv("MIGRATION_WORKSPACE_DIR", "storage/migration_workspaces")
+MIGRATION_GITHUB_ONLY = (os.getenv("MIGRATION_GITHUB_ONLY", "1").strip() != "0")
+
+# Context7 MCP / external docs grounding
+CONTEXT7_ENABLED = (os.getenv("CONTEXT7_ENABLED", "1").strip() != "0")
+CONTEXT7_API_KEY = os.getenv("CONTEXT7_API_KEY", "")
+CONTEXT7_COMMAND = os.getenv("CONTEXT7_COMMAND", "npx")
+CONTEXT7_ARGS = os.getenv("CONTEXT7_ARGS", "-y @upstash/context7-mcp")
+CONTEXT7_STARTUP_TIMEOUT_MS = int(os.getenv("CONTEXT7_STARTUP_TIMEOUT_MS", "20000"))
+CONTEXT7_QUERY_TIMEOUT_SECONDS = int(os.getenv("CONTEXT7_QUERY_TIMEOUT_SECONDS", "30"))
+CONTEXT7_CACHE_DIR = os.getenv("CONTEXT7_CACHE_DIR", "storage/context7_cache")

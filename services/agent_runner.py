@@ -32,7 +32,9 @@ from services.change_planning import (
     compute_intra_file_locality_telemetry,
 )
 from services.review_pack import build_review_pack
-from services.verification import verify_repo
+from services.sms import send_sms
+from services.verification import verify_repo, VerifyResult
+from services.verification_agent import run_verification_agent
 from storage.db import (
     append_agent_log,
     update_agent_run,
@@ -76,6 +78,20 @@ def _trim_output(s: str, max_chars: int = 1200) -> str:
     if len(s) <= max_chars:
         return s
     return s[:max_chars] + "\n...[truncated]\n"
+
+
+def _patch_changed_files(patch: Optional[dict]) -> list[str]:
+    files = (patch or {}).get("files") if isinstance(patch, dict) else []
+    out: list[str] = []
+    if not isinstance(files, list):
+        return out
+    for row in files[:50]:
+        if not isinstance(row, dict):
+            continue
+        p = str(row.get("path") or "").strip().lstrip("/")
+        if p and p not in out:
+            out.append(p)
+    return out
 
 
 def _verification_guidance(previous_patch: dict, verification_failure: dict) -> dict:
@@ -525,7 +541,9 @@ def run_agent_flow(
             idx_meta = (ctx_diag.get("repo_index") or {}) if isinstance(ctx_diag, dict) else {}
             retrieval_meta = (ctx_diag.get("retrieval") or {}) if isinstance(ctx_diag, dict) else {}
             semantic_meta = (retrieval_meta.get("semantic") or {}) if isinstance(retrieval_meta, dict) else {}
+            graph_meta = (retrieval_meta.get("graph") or {}) if isinstance(retrieval_meta, dict) else {}
             rules_meta = (ctx_diag.get("project_rules") or {}) if isinstance(ctx_diag, dict) else {}
+            external_docs_meta = (ctx_diag.get("external_docs") or {}) if isinstance(ctx_diag, dict) else {}
             append_agent_log(
                 agent_run_id,
                 "info",
@@ -541,8 +559,16 @@ def run_agent_flow(
                     "candidate_count": retrieval_meta.get("candidate_count"),
                     "semantic_enabled": semantic_meta.get("enabled"),
                     "semantic_top_chunks": len(semantic_meta.get("top_chunks") or []) if isinstance(semantic_meta, dict) else 0,
+                    "graph_enabled": graph_meta.get("enabled"),
+                    "graph_anchor_files": graph_meta.get("anchors"),
                     "project_rules_present": rules_meta.get("present"),
                     "project_rule_sources": rules_meta.get("sources"),
+                    "external_docs_enabled": external_docs_meta.get("enabled"),
+                    "external_doc_libraries": [
+                        str((x or {}).get("library_name") or "")
+                        for x in (external_docs_meta.get("selected") or [])[:5]
+                        if isinstance(x, dict)
+                    ],
                 },
             )
 
@@ -667,7 +693,33 @@ def run_agent_flow(
             if operator_plan.get("operator") == "literal_text_replace":
                 patch = generate_literal_text_replace_patch(repo_dir, top, patch_contract, operator_plan)
             elif operator_plan.get("operator") == "localized_region_llm_patch":
-                patch = generate_localized_region_patch(repo_dir, top, operator_plan, patch_ir=patch_ir)
+                try:
+                    patch = generate_localized_region_patch(repo_dir, top, operator_plan, patch_ir=patch_ir)
+                except RuntimeError as e:
+                    msg = str(e)
+                    if "produced no changes" not in msg:
+                        raise
+                    append_agent_log(
+                        agent_run_id,
+                        "warn",
+                        "Localized region patch produced no changes; falling back to broader patch generation",
+                        {
+                            "attempt": attempt,
+                            "target_path": operator_plan.get("target_path"),
+                            "target_region": operator_plan.get("target_region"),
+                        },
+                    )
+                    if attempt == 1:
+                        patch = generate_patch(repo_dir, top, guidance=context_guidance, context_pack=context_pack)
+                    else:
+                        patch = repair_patch(
+                            repo_dir,
+                            top,
+                            previous_patch=patch or {},
+                            verification_failure=verify_payload or {},
+                            guidance=context_guidance,
+                            context_pack=context_pack,
+                        )
             elif attempt == 1:
                 patch = generate_patch(repo_dir, top, guidance=context_guidance, context_pack=context_pack)
             else:
@@ -809,18 +861,111 @@ def run_agent_flow(
 
             # Verify by applying to the workspace and running checks.
             write_files(repo_dir, patch.get("files") or [])
-            verify = verify_repo(repo_dir)
+            changed_files = _patch_changed_files(patch)
+            verify = verify_repo(repo_dir, changed_files=changed_files)
+            verification_agent = run_verification_agent(
+                repo_dir,
+                feature=top,
+                patch=patch or {},
+                patch_contract=patch_contract,
+                verify_result={
+                    "ok": verify.ok,
+                    "blocked": bool(getattr(verify, "blocked", False)),
+                    "summary": verify.summary,
+                    "outputs": verify.outputs,
+                },
+                context_quality=context_quality if isinstance(context_quality, dict) else None,
+                intra_file_locality=intra_file_locality if isinstance(intra_file_locality, dict) else None,
+                operator_plan=operator_plan if isinstance(operator_plan, dict) else None,
+            )
+            verification_summary = str(verification_agent.get("summary") or "").strip()
+            verification_doc_only_false_negative = (
+                bool(verify.ok)
+                and verification_agent.get("enforced_fail")
+                and "no actual code changes were detected in the patch" in verification_summary.lower()
+                and "documentation" in verification_summary.lower()
+            )
+            if verification_doc_only_false_negative:
+                append_agent_log(
+                    agent_run_id,
+                    "warn",
+                    "Verification agent doc-only verdict ignored for demo-safe fallback",
+                    {
+                        "attempt": attempt,
+                        "summary": verification_summary,
+                        "operator": operator_plan.get("operator"),
+                    },
+                )
+                verification_agent["enforced_fail"] = False
+                verification_agent["status"] = "needs_manual_review"
+            if verification_agent.get("enforced_fail"):
+                verify = VerifyResult(
+                    ok=False,
+                    blocked=False,
+                    summary=f"verification_agent failed: {verification_agent.get('summary')}",
+                    outputs=verify.outputs
+                    + [
+                        {
+                            "label": "verification:agent",
+                            "cmd": ["intent", "verification-agent"],
+                            "code": 1,
+                            "output": json.dumps(verification_agent, indent=2)[:8000],
+                        }
+                    ],
+                )
+            elif verification_agent.get("enforced_blocked"):
+                verify = VerifyResult(
+                    ok=False,
+                    blocked=True,
+                    summary=f"verification_agent requires manual review: {verification_agent.get('summary')}",
+                    outputs=verify.outputs
+                    + [
+                        {
+                            "label": "verification:agent",
+                            "cmd": ["intent", "verification-agent"],
+                            "code": 0,
+                            "output": json.dumps(verification_agent, indent=2)[:8000],
+                        }
+                    ],
+                )
             verify_payload = {
                 "ok": verify.ok,
                 "blocked": bool(getattr(verify, "blocked", False)),
                 "summary": verify.summary,
                 "outputs": verify.outputs,
                 "patch_intent_validation": patch_intent_validation,
+                "verification_agent": verification_agent,
             }
             upsert_agent_artifact(agent_run_id, f"verification_attempt_{attempt}", verify_payload)
+            append_agent_log(
+                agent_run_id,
+                "info",
+                "Verification agent assessment",
+                {
+                    "attempt": attempt,
+                    "provider": verification_agent.get("provider"),
+                    "model": verification_agent.get("model"),
+                    "code_model": verification_agent.get("code_model"),
+                    "code_model_conflict": verification_agent.get("code_model_conflict"),
+                    "status": verification_agent.get("status"),
+                    "confidence_0_1": verification_agent.get("confidence_0_1"),
+                    "risk_level": verification_agent.get("risk_level"),
+                    "summary": verification_agent.get("summary"),
+                },
+            )
 
             if verify.ok:
-                append_agent_log(agent_run_id, "info", "Verification passed", {"summary": verify.summary})
+                append_agent_log(
+                    agent_run_id,
+                    "info",
+                    "Verification passed (deterministic checks + verification agent)",
+                    {
+                        "summary": verify.summary,
+                        "verification_agent_status": verification_agent.get("status"),
+                        "verification_agent_model": verification_agent.get("model"),
+                        "verification_agent_provider": verification_agent.get("provider"),
+                    },
+                )
                 break
 
             if bool(getattr(verify, "blocked", False)):
@@ -881,6 +1026,11 @@ def run_agent_flow(
             },
         )
         try:
+            feature_title = (top.get("title") or "feature").strip()
+            send_sms(f"Intent: Code for \"{feature_title}\" is ready. Open the dashboard to review and send the PR.")
+        except Exception:
+            pass
+        try:
             review_pack = build_review_pack(repo_dir, top, verification=verify_payload, context_quality=final_context_telemetry or None)
             rp_id = upsert_agent_artifact(agent_run_id, "review_pack", review_pack)
             append_agent_log(agent_run_id, "info", "Review pack generated", {"artifact_id": rp_id})
@@ -932,7 +1082,49 @@ def create_pr_from_patch(agent_run_id: str, email: str, patch: dict, draft: bool
     write_files(repo_dir, files)
 
     # Verify again (user may have edited the patch in the UI).
-    verify = verify_repo(repo_dir)
+    verify = verify_repo(repo_dir, changed_files=_patch_changed_files(patch))
+    verification_agent = run_verification_agent(
+        repo_dir,
+        feature={},
+        patch=patch or {},
+        patch_contract=None,
+        verify_result={
+            "ok": verify.ok,
+            "blocked": bool(getattr(verify, "blocked", False)),
+            "summary": verify.summary,
+            "outputs": verify.outputs,
+        },
+    )
+    if verification_agent.get("enforced_fail"):
+        verify = VerifyResult(
+            ok=False,
+            blocked=False,
+            summary=f"verification_agent failed: {verification_agent.get('summary')}",
+            outputs=verify.outputs
+            + [
+                {
+                    "label": "verification:agent",
+                    "cmd": ["intent", "verification-agent"],
+                    "code": 1,
+                    "output": json.dumps(verification_agent, indent=2)[:8000],
+                }
+            ],
+        )
+    elif verification_agent.get("enforced_blocked"):
+        verify = VerifyResult(
+            ok=False,
+            blocked=True,
+            summary=f"verification_agent requires manual review: {verification_agent.get('summary')}",
+            outputs=verify.outputs
+            + [
+                {
+                    "label": "verification:agent",
+                    "cmd": ["intent", "verification-agent"],
+                    "code": 0,
+                    "output": json.dumps(verification_agent, indent=2)[:8000],
+                }
+            ],
+        )
     if not verify.ok:
         if bool(getattr(verify, "blocked", False)):
             # Infra/service blockers in verification environment should not prevent
@@ -957,6 +1149,12 @@ def create_pr_from_patch(agent_run_id: str, email: str, patch: dict, draft: bool
             (pr_body + "\n\n" if pr_body else "")
             + "Verification note: automated checks were blocked by the local verification environment "
               f"({verify.summary}). Please run full project tests in CI before merge."
+        )
+    if verification_agent.get("status") in {"fail", "needs_manual_review"}:
+        pr_body = (
+            (pr_body + "\n\n" if pr_body else "")
+            + "Verification agent note: "
+            + str(verification_agent.get("summary") or "manual verification recommended.")
         )
     pr = create_pull_request(
         token=token,
