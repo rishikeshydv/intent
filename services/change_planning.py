@@ -1416,13 +1416,11 @@ def replan_after_patch_validation(
     low_scope = _is_low_scope_content_change(patch_contract)
     current_op = str((operator_plan or {}).get("operator") or "")
     out: dict[str, Any] = {"replan": False, "guidance": {}, "operator_override": None, "reason": None}
-    if not low_scope:
-        return out
 
     if "scope_line_delta_exceeded" in codes and current_op in {"llm_patch", "localized_region_llm_patch"}:
         flp = file_local_plan if isinstance(file_local_plan, dict) else {}
         primary = (flp.get("primary_target") or {}) if isinstance(flp.get("primary_target"), dict) else {}
-        if primary and str(primary.get("path") or "").strip():
+        if low_scope and primary and str(primary.get("path") or "").strip():
             target_path = str(primary.get("path") or "").strip()
             out["replan"] = True
             out["reason"] = "Scope exceeded for low-scope request; downgrade to localized region operator"
@@ -1446,6 +1444,24 @@ def replan_after_patch_validation(
                 "focus": "Keep the change localized to the target section/anchor region and preserve file structure outside it.",
             }
             return out
+        # General-scope: constrain next attempt to files that overlapped retrieved context; forbid full-file rewrites.
+        changed_files = [str(p) for p in (metrics.get("changed_files") or []) if str(p).strip()]
+        in_context = [str(p) for p in (metrics.get("operator_candidate_overlap") or []) if str(p).strip()]
+        if not in_context:
+            in_context = [str(p) for p in (metrics.get("likely_file_overlap") or []) if str(p).strip()]
+        out_of_context = [p for p in changed_files if p not in in_context]
+        out["replan"] = True
+        out["reason"] = "Patch too large; constraining retry to context-overlap files with surgical edits only"
+        out["guidance"] = {
+            "prefer_paths": (in_context or changed_files[:6]),
+            "avoid_paths": out_of_context[:8],
+            "focus": (
+                "The previous patch was too large. Make ONLY the minimum lines needed for the feature. "
+                "Do not reformat, reorganise, or rewrite whole files. "
+                "Surgical targeted edits only."
+            ),
+        }
+        return out
 
     if "literal_replacement_not_satisfied" in codes:
         suggested = piv.get("suggested_guidance") if isinstance(piv.get("suggested_guidance"), dict) else {}

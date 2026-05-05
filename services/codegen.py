@@ -255,16 +255,23 @@ def generate_patch(
         files = []
     file_list = "\n".join(files[:400])
 
+    pc = feature.get("patch_contract") if isinstance(feature.get("patch_contract"), dict) else {}
+    thresholds = (pc or {}).get("validator_thresholds") or {}
+    max_delta = int(thresholds.get("max_line_delta_soft") or 300)
+    max_files = int(((pc or {}).get("invariants") or {}).get("expected_file_change_count", {}).get("max") or 8)
+
     prompt = f"""
 You are a senior software engineer. Generate a minimal, high-quality code change implementing the feature.
 
 Constraints:
 - Keep changes small and focused (MVP).
+- Total lines changed across ALL files (additions + deletions combined) MUST stay under {max_delta}. Make surgical edits — never rewrite an entire file when only a few lines need to change.
+- Change at most {max_files} files. Do not reformat, reorganise, or clean up code outside the immediate feature scope.
 - Prefer adding tests when obvious and feasible.
 - Do not add new dependencies unless necessary.
 - Return STRICT JSON only.
 - Treat the structured deliberation below as a scope boundary. Do not widen the change beyond the smallest safe implementation unless required by the codebase.
-- If selected_operator.candidate_paths is present for a low-scope request, edit only those files unless you can prove they do not contain the requested change.
+- If selected_operator.candidate_paths is present, edit only those files unless you can prove they do not contain the requested change.
 - If selected_operator.avoid_paths is present, avoid changing those files unless the request explicitly targets them.
 
 Repo context:
@@ -355,6 +362,25 @@ def repair_patch(
     pack = context_pack or build_context_pack(repo_dir, feature, guidance=guidance)
     context = render_context_pack(pack)
 
+    pc = feature.get("patch_contract") if isinstance(feature.get("patch_contract"), dict) else {}
+    thresholds = (pc or {}).get("validator_thresholds") or {}
+    max_delta = int(thresholds.get("max_line_delta_soft") or 300)
+    max_files = int(((pc or {}).get("invariants") or {}).get("expected_file_change_count", {}).get("max") or 8)
+
+    prev_delta = 0
+    prev_files_list = previous_patch.get("files") if isinstance(previous_patch, dict) else []
+    if isinstance(prev_files_list, list):
+        prev_delta = sum(
+            len((f.get("content") or "").splitlines())
+            for f in prev_files_list
+            if isinstance(f, dict)
+        )
+    scope_note = (
+        f" The previous attempt was too large (estimated ~{prev_delta} lines of output)."
+        if prev_delta > max_delta
+        else ""
+    )
+
     prompt = f"""
 You are a senior software engineer.
 You previously generated a patch for this feature, but it FAILED verification.
@@ -362,11 +388,12 @@ Your job: return a corrected patch that passes the checks and still implements t
 
 Rules:
 - Return STRICT JSON only (same schema as before).
-- Prefer minimal changes vs rewriting the whole repo.
+- Total lines changed across ALL files (additions + deletions combined) MUST stay under {max_delta}. Make surgical edits — never rewrite an entire file when only a few lines need to change.{scope_note}
+- Change at most {max_files} files. Do not reformat or clean up code outside the immediate feature scope.
 - If the fix requires adding a test, do so.
 - Do NOT add new dependencies unless necessary.
 - Keep the repaired patch within the intended scope (see structured deliberation below) unless the failure proves a wider change is required.
-- If selected_operator.candidate_paths is present for a low-scope request, restrict edits to those files and satisfy the exact requested change before any refactor.
+- If selected_operator.candidate_paths is present, restrict edits to those files and satisfy the exact requested change before any refactor.
 
 Feature:
 Title: {title}
